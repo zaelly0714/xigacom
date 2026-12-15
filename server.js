@@ -15,12 +15,14 @@ const API_BASE = 'https://www.googleapis.com/youtube/v3';
 // Tune via Render environment variables if needed; these conservative defaults
 // are shared by ALL visitors, never per visitor.
 const SEARCH_DAILY_BUDGET = Math.min(90, Math.max(0, Number(process.env.SEARCH_DAILY_BUDGET ?? 80) || 0));
-const UPLOADS_REFRESH_MS = Math.max(120000, Number(process.env.UPLOADS_REFRESH_MS || 480000));
+const UPLOADS_REFRESH_MS = Math.max(120000, Number(process.env.UPLOADS_REFRESH_MS || 360000));
 const VIDEO_REFRESH_MS = Math.max(60000, Number(process.env.VIDEO_REFRESH_MS || 120000));
 const SEARCH_REFRESH_MS = SEARCH_DAILY_BUDGET ? Math.ceil(86400000 / SEARCH_DAILY_BUDGET) : Infinity;
 const MAX_AGE_MS = 30 * 60000;
 const BACKGROUND_TICK_MS = 30000;
 const MAX_VIDEO_IDS_PER_CHANNEL = 12;
+const ENDED_VIDEO_CACHE_MS = 6 * 60 * 60 * 1000;
+const endedVideoUntil = new Map();
 const UPLOADS_RETRY_MS = 6 * 60 * 60 * 1000; // Re-try unavailable upload playlists every 6h
 const configured = JSON.parse(fs.readFileSync(path.join(__dirname, 'config/members.json'), 'utf8'));
 const validId = id => /^UC[A-Za-z0-9_-]{22}$/.test(id);
@@ -69,6 +71,7 @@ function thumbnail(video) {
   return (images.high || images.medium || images.default)?.url || '';
 }
 function markLive(m, video) {
+  endedVideoUntil.delete(video.id);
   m.status = 'live';
   m.title = String(video.snippet?.title || '라이브 방송 중');
   m.image = thumbnail(video) || `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`;
@@ -176,11 +179,20 @@ async function recentUploads() {
   }
 }
 async function inspectKnownVideos() {
-  const candidates = [...new Set(members.flatMap(m => m.recentVideoIds))];
-  if (!candidates.length) {
+  const allCandidates = [...new Set(members.flatMap(m => m.recentVideoIds))];
+  if (!allCandidates.length) {
     for (const m of members.filter(m => m.recentUploadsFetched && m.status === 'checking')) markOffline(m);
     return;
   }
+  // Completed broadcasts cannot normally become live again. Cache only explicit
+  // end timestamps, never ordinary videos, upcoming broadcasts or missing results.
+  const now = Date.now();
+  const retained = new Set(allCandidates);
+  const activeIds = new Set(members.filter(m => m.status === 'live').map(m => m.videoId));
+  for (const [id, until] of endedVideoUntil) {
+    if (!retained.has(id) || until <= now || activeIds.has(id)) endedVideoUntil.delete(id);
+  }
+  const candidates = allCandidates.filter(id => !endedVideoUntil.has(id));
   const liveByChannel = new Map();
   let allSucceeded = true;
   for (let i = 0; i < candidates.length; i += 50) {
@@ -189,6 +201,9 @@ async function inspectKnownVideos() {
         part: 'snippet,liveStreamingDetails', id: candidates.slice(i, i + 50).join(',')
       });
       for (const video of data.items || []) {
+        if (validVideoId(video.id) && video.snippet?.liveBroadcastContent === 'none' && video.liveStreamingDetails?.actualEndTime) {
+          endedVideoUntil.set(video.id, Date.now() + ENDED_VIDEO_CACHE_MS);
+        }
         if (validVideoId(video.id) && video.snippet?.liveBroadcastContent === 'live') {
           const owner = video.snippet.channelId;
           if (!liveByChannel.has(owner)) liveByChannel.set(owner, video);
@@ -223,10 +238,11 @@ async function searchOneChannel() {
     });
     const ids = (data.items || []).map(item => item.id?.videoId).filter(validVideoId);
     m.recentVideoIds = [...new Set([...ids, ...m.recentVideoIds])].slice(0, MAX_VIDEO_IDS_PER_CHANNEL);
-    if (!ids.length) { markOffline(m); return; }
+    // Search indexing can lag; a negative search must not override a known live video.
+    if (!ids.length) { if (m.status !== 'live') markOffline(m); return; }
     const details = await youtube('videos', { part: 'snippet,liveStreamingDetails', id: ids.join(',') });
     const live = (details.items || []).find(v => v.snippet?.channelId === m.channelId && v.snippet?.liveBroadcastContent === 'live');
-    if (live) markLive(m, live); else markOffline(m);
+    if (live) markLive(m, live); else if (m.status !== 'live') markOffline(m);
   } catch (err) { lastSyncError = err.message; markFailure(m, err.message); }
 }
 async function updateIfDue() {
@@ -274,7 +290,7 @@ function statusPayload() {
     searchesToday, searchDailyBudget: SEARCH_DAILY_BUDGET,
     nextSearchAt: Number.isFinite(SEARCH_REFRESH_MS) && searchAt ? new Date(searchAt + SEARCH_REFRESH_MS).toISOString() : null,
     lastError: lastSyncError ? '일부 채널을 최신 상태로 확인하지 못했을 수 있습니다.' : '',
-    note: '업로드 목록 약 8분 간격, 알려진 영상 약 2분 간격 확인. 업로드 목록이 없는 채널은 검색 API로 우선 확인합니다.'
+    note: `업로드 목록 약 ${UPLOADS_REFRESH_MS / 60000}분 간격, 알려진 영상 약 ${VIDEO_REFRESH_MS / 60000}분 간격 확인. 업로드 목록이 없는 채널은 검색 API로 우선 확인합니다.`
   };
 }
 // Keep the same API response format; compress only for clients that accept gzip.

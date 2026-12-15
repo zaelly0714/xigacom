@@ -48,3 +48,39 @@ test('홈페이지와 API가 응답하고 비밀키를 공개하지 않음',asyn
     assert.equal((await head.arrayBuffer()).byteLength,0);
   }finally{await new Promise(r=>server.close(r));}
 });
+
+// Exercise the live state transitions with a fake YouTube API, never a real key.
+test('종료 영상만 캐시하고 검색 누락으로 LIVE를 지우지 않음', async () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const liveId = 'L'.repeat(11), endedId = 'E'.repeat(11), upcomingId = 'U'.repeat(11), normalId = 'N'.repeat(11);
+  const channelId = 'UC' + 'X'.repeat(22);
+  const requests = [];
+  let liveState = 'live';
+  const fakeFetch = async url => {
+    requests.push({ endpoint: url.pathname.split('/').pop(), ids: url.searchParams.get('id') });
+    const ids = (url.searchParams.get('id') || '').split(',');
+    const items = ids.filter(Boolean).map(id => ({id, snippet:{channelId, title:'test', liveBroadcastContent:id===liveId?liveState:id===upcomingId?'upcoming':'none'}, liveStreamingDetails:id===endedId?{actualEndTime:'2026-12-14T00:00:00Z'}:{}}));
+    return {ok:true,json:async()=>({items:url.pathname.endsWith('/search')?[]:items})};
+  };
+  const context = {require, __dirname, module:{exports:{}}, process:{env:{YOUTUBE_API_KEY:'fake-key'}}, fetch:fakeFetch, AbortSignal, console};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'server.js'),'utf8')+'\nmodule.exports._mock = {members, inspectKnownVideos, searchOneChannel};',context);
+  const {members, inspectKnownVideos, searchOneChannel} = context.module.exports._mock;
+  const m = members[0];
+  Object.assign(m,{channelId,recentVideoIds:[liveId,endedId,upcomingId,normalId],recentUploadsFetched:true,status:'checking'});
+  await inspectKnownVideos();
+  assert.equal(m.status,'live');
+  assert.ok(requests.at(-1).ids.includes(endedId));
+  await inspectKnownVideos();
+  assert.ok(!requests.at(-1).ids.includes(endedId));
+  assert.ok(requests.at(-1).ids.includes(upcomingId));
+  assert.ok(requests.at(-1).ids.includes(normalId));
+  assert.ok(requests.at(-1).ids.includes(liveId));
+  await searchOneChannel();
+  assert.equal(m.status,'live');
+  liveState='none';
+  await inspectKnownVideos();
+  assert.equal(m.status,'offline');
+  assert.match(context.module.exports.statusPayload().note,/약 6분/);
+});
