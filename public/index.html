@@ -36,7 +36,7 @@
     .topbar-meta {display:flex; gap:8px; align-items:center; font-size:11px; font-weight:750; color:#777d85; letter-spacing:.08em; white-space:nowrap;}
     .topbar-meta span {width:6px; height:6px; background:#f0444b; border-radius:50%;}
     .container {max-width:1192px; margin:auto; padding:22px 24px 66px;}
-    .banner {height:clamp(128px,20vw,229px); border-radius:19px; overflow:hidden; position:relative; background:#221b1c url('/assets/banner.jpg.png') center 49% / cover no-repeat;}
+    .banner {height:clamp(128px,20vw,229px); border-radius:19px; overflow:hidden; position:relative; background:#221b1c url('/assets/banner-b88de40e7026.webp') center 49% / cover no-repeat;}
     .banner::after {content:""; pointer-events:none; position:absolute; inset:0; background:linear-gradient(0deg,#00000020,transparent 55%);}
     .welcome {display:flex; justify-content:space-between; align-items:flex-end; gap:16px; padding:35px 1px 27px;}
     .eyebrow {margin:0 0 10px; color:#9299a4; font-size:11px; font-weight:800; letter-spacing:.17em;}
@@ -286,8 +286,11 @@
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const payload = await response.json();
         if (!Array.isArray(payload.members)) throw new Error('잘못된 서버 응답');
+        // Avoid replacing live thumbnails when the visible card information is unchanged.
+        const visible = m => [m.id,m.name,m.tag,m.status,m.live,m.title,m.image,m.videoUrl,m.channelUrl,m.message];
+        const changed = JSON.stringify(latestMembers.map(visible)) !== JSON.stringify(payload.members.map(visible));
         latestMembers = payload.members;
-        renderMembers();
+        if (changed || !grid.childElementCount) renderMembers();
         const missingKey = payload.mode === 'needs_api_key';
         document.querySelector('#mode-text').textContent = missingKey ? 'API 키 필요' : '자동 연동 중';
         const setupCount = latestMembers.filter(m=>m.status === 'setup').length;
@@ -310,7 +313,10 @@
     }
     document.querySelector('#refresh').addEventListener('click',() => {refresh();setTimeout(refresh,3000);});
     refresh();
-    if (!DEMO) setInterval(refresh,60*1000);
+    if (!DEMO) {
+      setInterval(() => { if (!document.hidden) refresh(); },60*1000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    }
   </script>
 </body>
 </html>

@@ -5,6 +5,8 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
+const { gzipSync } = require('node:zlib');
+const { createHash } = require('node:crypto');
 
 const PORT = Number(process.env.PORT || 3000);
 const API_KEY = process.env.YOUTUBE_API_KEY || '';
@@ -275,30 +277,59 @@ function statusPayload() {
     note: '업로드 목록 약 8분 간격, 알려진 영상 약 2분 간격 확인. 업로드 목록이 없는 채널은 검색 API로 우선 확인합니다.'
   };
 }
-function json(res, status, payload) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-  res.end(JSON.stringify(payload));
+// Keep the same API response format; compress only for clients that accept gzip.
+function acceptsGzip(req) {
+  const entries = String(req.headers['accept-encoding'] || '').split(',').map(v => v.trim().toLowerCase().split(';'));
+  const entry = entries.find(v => v[0].trim() === 'gzip') || entries.find(v => v[0].trim() === '*');
+  if (!entry) return false;
+  const q = entry.slice(1).map(v => v.trim()).find(v => v.startsWith('q='));
+  return !q || Number(q.slice(2)) > 0;
+}
+function sendBuffer(req, res, status, data, headers, compress = false, conditional = false) {
+  const useGzip = compress && acceptsGzip(req);
+  const body = useGzip ? gzipSync(data) : data;
+  const out = { ...headers, 'X-Content-Type-Options': 'nosniff' };
+  if (compress) out.Vary = 'Accept-Encoding';
+  if (useGzip) out['Content-Encoding'] = 'gzip';
+  if (conditional) {
+    const etag = '"' + createHash('sha256').update(body).digest('hex') + '"';
+    out.ETag = etag;
+    const matches = String(req.headers['if-none-match'] || '').split(',').some(v => v.trim() === '*' || v.trim().replace(/^W\//, '') === etag);
+    if (matches) { res.writeHead(304, out); return res.end(); }
+  }
+  out['Content-Length'] = body.length;
+  res.writeHead(status, out);
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+function json(req, res, status, payload) {
+  return sendBuffer(req, res, status, Buffer.from(JSON.stringify(payload)), {
+    'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'
+  }, status === 200 && req.url?.split('?')[0] === '/api/live');
 }
 function handleHttp(req, res) {
   const method = req.method || 'GET';
   const pathname = new URL(req.url || '/', 'http://localhost').pathname;
-  if (!['GET', 'HEAD'].includes(method)) return json(res, 405, { error: 'Method Not Allowed' });
-  if (pathname === '/health') return json(res, 200, { ok: true });
+  if (!['GET', 'HEAD'].includes(method)) return json(req, res, 405, { error: 'Method Not Allowed' });
+  if (pathname === '/health') return json(req, res, 200, { ok: true });
   if (pathname === '/api/live') {
     void updateIfDue();
-    return json(res, 200, statusPayload());
+    return json(req, res, 200, statusPayload());
   }
   let filePath;
   if (pathname === '/' || pathname === '/index.html') filePath = path.join(PUBLIC_DIR, 'index.html');
   else if (/^\/assets\/[\w.-]+\.(jpg|jpeg|png|webp|svg)$/.test(pathname)) filePath = path.join(PUBLIC_DIR, pathname.slice(1));
-  else return json(res, 404, { error: 'Not Found' });
+  else return json(req, res, 404, { error: 'Not Found' });
   const ext = path.extname(filePath);
   const mime = { '.html': 'text/html; charset=utf-8', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml' }[ext] || 'application/octet-stream';
-  fs.stat(filePath, (err, stats) => {
-    if (err || !stats.isFile()) return json(res, 404, { error: 'Not Found' });
-    res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
-    if (method === 'HEAD') return res.end();
-    fs.createReadStream(filePath).pipe(res);
+  fs.readFile(filePath, (err, data) => {
+    if (err) return json(req, res, 404, { error: 'Not Found' });
+    const isHtml = ext === '.html';
+    const isVersioned = /^banner-[a-f0-9]{12}\.webp$/.test(path.basename(filePath));
+    sendBuffer(req, res, 200, data, {
+      'Content-Type': mime,
+      // HTML must revalidate on navigation so new deployments are visible promptly.
+      'Cache-Control': isHtml ? 'no-cache' : isVersioned ? 'public, max-age=86400, immutable' : 'public, max-age=300'
+    }, isHtml, true);
   });
 }
 const server = http.createServer(handleHttp);
