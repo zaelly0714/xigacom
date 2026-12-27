@@ -12,12 +12,6 @@
     "tag": "멤버"
   },
   {
-    "id": "t1_03",
-    "name": "창현",
-    "channel": "UCuxb0Fp_6e_BvySbGv9eN2A",
-    "tag": "멤버"
-  },
-  {
     "id": "t1_04",
     "name": "유원",
     "channel": "UChoW746B-9uxVEUarVLCb0g",
@@ -42,6 +36,12 @@
     "tag": "멤버"
   },
   {
+    "id": "t1_11",
+    "name": "정연",
+    "channel": "UCpIP4tFCTkjnBekxCDdk0-A",
+    "tag": "멤버"
+  },
+  {
     "id": "t1_08",
     "name": "리우",
     "channel": "UCKAW4Ad_ynJbyhTP71p-XIA",
@@ -60,14 +60,8 @@
     "tag": "멤버"
   },
   {
-    "id": "t1_11",
-    "name": "도일",
-    "channel": "UC6C8XF_zaSnkeZA-xyyCOTA",
-    "tag": "멤버"
-  },
-  {
     "id": "t1_12",
-    "name": "재현",
+    "name": "안재현",
     "channel": "UCQXtfhG3S0aa7f7f230s9qQ",
     "tag": "멤버"
   },
@@ -115,14 +109,20 @@
   },
   {
     "id": "t1_20",
-    "name": "건리버",
-    "channel": "UClGYjcolB4Q_IxlGgRM8zTg",
+    "name": "해성",
+    "channel": "UC8j_McPl7woXMGUz1xA-dkA",
     "tag": "멤버"
   },
   {
     "id": "t1_21",
     "name": "재건",
     "channel": "UCUjda58xea2tT2bzNOtUBeA",
+    "tag": "멤버"
+  }
+  {
+    "id": "t1_22",
+    "name": "태민",
+    "channel": "UCbe-jMZu1XzvBmY845ppvJA",
     "tag": "멤버"
   }
 ]
